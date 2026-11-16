@@ -20,3 +20,5 @@ export type {
   ResolvedAuthMethod,
   ServiceProfile
 } from './types.js';
+
+export { protectSapBrowser, isAllowedSapBrowserUrl } from './network-policy.js';

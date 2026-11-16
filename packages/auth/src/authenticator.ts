@@ -1,3 +1,4 @@
+import { protectSapBrowser } from './network-policy.js';
 import { existsSync, readFileSync } from 'fs';
 import { resolve as resolvePath } from 'path';
 import {
@@ -256,15 +257,16 @@ export class SapWebAuthenticator {
       }
 
       try {
-        this.context = await this.browser.newContext(contextOptions);
+        this.context = await this.browser.newContext({ ...contextOptions, serviceWorkers: 'block' });
       } catch (error) {
         if (!sharedState) throw error;
         // Playwright validates cookie/origin fields. If it cannot restore them,
         // retry with an empty context; never delete another server's shared file.
         this.log.warn('Could not restore shared SAP SSO state; starting a fresh browser login');
         delete contextOptions.storageState;
-        this.context = await this.browser.newContext(contextOptions);
+        this.context = await this.browser.newContext({ ...contextOptions, serviceWorkers: 'block' });
       }
+      await protectSapBrowser(this.context);
       this.page = await this.context.newPage();
       this.page.on('dialog', dialog => {
         this.log.warn(`Dialog appeared: ${dialog.type()} ${dialog.message()}`);
