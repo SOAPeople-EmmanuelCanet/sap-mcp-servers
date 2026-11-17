@@ -178,6 +178,11 @@ identity provider.
 
 ## Security
 
+Browser login verifies HTTPS server certificates for password, SAP Passport, and interactive
+authentication, including when restoring shared SSO cookies. SAP Notes backend requests also verify
+certificates. Certificate errors must be resolved in the server certificate chain or the managed
+browser/runtime trust configuration; there is no application setting to bypass verification.
+
 The `tokenCacheFile` and the SSO `storageStateFile` contain **live SAP session cookies**. Treat them as secrets: store them outside your repo (e.g. `~/.sap-mcp/`), never commit them, and add them to `.gitignore`. Credentials and passphrases are never written to these files, but the cookies they hold can be used to act as you on SAP services until they expire.
 
 ### Finding and recovering cached sessions

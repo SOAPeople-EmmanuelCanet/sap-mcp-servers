@@ -27,7 +27,14 @@ for (const [label, state] of Object.entries({ empty: '', malformed: '{', wrongSh
       const createContext = browser.newContext.bind(browser);
       browser.newContext = async options => {
         const context = await createContext({ ...options, offline: true });
-        await context.route('**/*', route => route.fulfill({ contentType: 'text/html', body: '<title>Application</title>Signed in' }));
+        // Page routes take precedence over the authenticator's context-level
+        // network policy, keeping these storage-state fixtures fully local.
+        const createPage = context.newPage.bind(context);
+        context.newPage = async () => {
+          const page = await createPage();
+          await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: '<title>Application</title>Signed in' }));
+          return page;
+        };
         await context.addCookies([cookie]);
         return context;
       };

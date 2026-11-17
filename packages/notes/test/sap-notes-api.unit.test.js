@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { request } from 'playwright';
 import { SapNotesApiClient } from '../dist/sap-notes-api.js';
 import { SapNoteMcpServer } from '../dist/mcp-server.js';
 import { HttpSapNoteMcpServer } from '../dist/http-mcp-server.js';
@@ -12,6 +13,31 @@ function createClient() {
 function buildDetail(client, sapNote, noteId = '3096734') {
   return client.buildNoteDetail(sapNote, noteId);
 }
+
+test('cookie-authenticated backend requests verify TLS and surface certificate errors', async t => {
+  const client = createClient();
+  const storageState = { cookies: [{ name: 'session', value: 'synthetic', domain: 'me.sap.com',
+    path: '/', expires: -1, httpOnly: true, secure: true, sameSite: 'Lax' }], origins: [] };
+  client.loadBackendStorageState = async () => storageState;
+  const tlsError = new Error('self-signed certificate');
+  let requests = 0;
+  const create = t.mock.method(request, 'newContext', async options => {
+    assert.equal(options.ignoreHTTPSErrors ?? false, false);
+    assert.deepEqual(options.storageState, storageState);
+    return {
+      get: async (_url, options) => {
+        assert.equal(options.ignoreHTTPSErrors ?? false, false);
+        requests++;
+        throw tlsError;
+      }
+    };
+  });
+
+  await assert.rejects(client.fetchBackendJson('/backend/raw/sapnotes/Detail', 'session=synthetic'),
+    error => error === tlsError);
+  assert.equal(create.mock.callCount(), 1, 'must not retry with a less secure context');
+  assert.equal(requests, 1);
+});
 
 test('a backend rate limit never becomes a successful placeholder note', async () => {
   const client = createClient();

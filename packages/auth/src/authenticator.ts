@@ -240,7 +240,8 @@ export class SapWebAuthenticator {
       this.browser = await this.launchBrowser(headless);
 
       const contextOptions: BrowserContextOptions = {
-        ignoreHTTPSErrors: true,
+        // Verify the server before sending SAP credentials or session cookies.
+        ignoreHTTPSErrors: false,
         locale: 'en-US',
         viewport: { width: 1440, height: 900 }
       };

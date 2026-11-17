@@ -213,7 +213,8 @@ export class SapNotesApiClient {
       return request.newContext({
         baseURL: 'https://me.sap.com',
         storageState,
-        ignoreHTTPSErrors: true,
+        // Session cookies require a verified server just as login credentials do.
+        ignoreHTTPSErrors: false,
         extraHTTPHeaders: { Accept: 'application/json' },
         timeout: 30000
       });
