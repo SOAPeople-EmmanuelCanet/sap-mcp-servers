@@ -9,6 +9,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import type { SapWebAuthenticator } from '@marianfoo/sap-mcp-auth';
+import type { Cookie } from 'playwright';
 import { createApiHubAuthenticator } from './auth.js';
 import { SapApiHubClient } from './api-hub-client.js';
 import { loadConfig } from './config.js';
@@ -174,17 +175,17 @@ class SapApiHubMcpServer {
     await this.authenticator.destroy();
   }
 
-  private async withAuthRetry<T>(fn: (token: string) => Promise<T>): Promise<T> {
-    const { cookieHeader } = await this.authenticator.ensureSession();
+  private async withAuthRetry<T>(fn: (cookies: readonly Cookie[]) => Promise<T>): Promise<T> {
+    const { cookies } = await this.authenticator.ensureSession();
     try {
-      return await fn(cookieHeader);
+      return await fn(cookies);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (message.includes('SESSION_EXPIRED') || message.includes('401') || message.includes('Unauthorized')) {
         logger.warn('API Hub session expired, re-authenticating and retrying once');
         this.authenticator.invalidateAuth();
-        const { cookieHeader: newCookie } = await this.authenticator.ensureSession();
-        return fn(newCookie);
+        const { cookies: refreshedCookies } = await this.authenticator.ensureSession();
+        return fn(refreshedCookies);
       }
       throw error;
     }
@@ -200,7 +201,7 @@ class SapApiHubMcpServer {
       },
       async () => {
         try {
-          const response = await this.withAuthRetry(token => this.apiHubClient.categories(token));
+          const response = await this.withAuthRetry(cookies => this.apiHubClient.categories(cookies));
           const text = [
             `Found ${response.categories.length} SAP API Hub content categories.`,
             '',
@@ -233,7 +234,7 @@ class SapApiHubMcpServer {
       async ({ q, categoryKey, artifactType, top, skip }) => {
         try {
           const input: SearchInput = { q, categoryKey, artifactType, top, skip };
-          const response = await this.withAuthRetry(token => this.apiHubClient.search(input, token));
+          const response = await this.withAuthRetry(cookies => this.apiHubClient.search(input, cookies));
           const shown = response.results.slice(0, Math.min(response.results.length, 10));
           const text = [
             `Found ${response.total ?? response.results.length} SAP API Hub result(s) for "${input.q}".`,
@@ -262,7 +263,7 @@ class SapApiHubMcpServer {
         try {
           const input: FetchInput = { id, kind, artifactType, version };
           validateArtifactTypeInput(input.kind, input.artifactType);
-          const detail = await this.withAuthRetry(token => this.apiHubClient.fetch(input, token));
+          const detail = await this.withAuthRetry(cookies => this.apiHubClient.fetch(input, cookies));
 
           return {
             content: [{ type: 'text' as const, text: renderFetchSummary(detail) }],
@@ -285,7 +286,7 @@ class SapApiHubMcpServer {
         try {
           const input: ResourcesInput = { id, kind, artifactType, version };
           validateArtifactTypeInput(input.kind, input.artifactType);
-          const resources = await this.withAuthRetry(token => this.apiHubClient.resources(input, token));
+          const resources = await this.withAuthRetry(cookies => this.apiHubClient.resources(input, cookies));
 
           return {
             content: [{ type: 'text' as const, text: renderResourcesSummary(resources) }],
@@ -308,7 +309,7 @@ class SapApiHubMcpServer {
         try {
           const input: SpecInput = { id, kind, format, artifactType, version };
           validateSpecInput(input);
-          const spec = await this.withAuthRetry(token => this.apiHubClient.spec(input, token));
+          const spec = await this.withAuthRetry(cookies => this.apiHubClient.spec(input, cookies));
 
           return {
             content: [{ type: 'text' as const, text: spec.text }],
@@ -339,7 +340,7 @@ class SapApiHubMcpServer {
       async ({ id, includeArtifacts, top }) => {
         try {
           const input: PackageInput = { id, includeArtifacts, top };
-          const packageDetail = await this.withAuthRetry(token => this.apiHubClient.fetchPackage(input, token));
+          const packageDetail = await this.withAuthRetry(cookies => this.apiHubClient.fetchPackage(input, cookies));
 
           return {
             content: [{ type: 'text' as const, text: renderPackageSummary(packageDetail) }],

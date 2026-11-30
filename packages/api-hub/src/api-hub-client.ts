@@ -1,3 +1,5 @@
+import { serializeCookies } from '@marianfoo/sap-mcp-auth';
+import type { Cookie } from 'playwright';
 import type {
   ApiHubCategory,
   ApiHubSearchResponse,
@@ -18,6 +20,7 @@ import { PACKAGE_VERSION } from './version.js';
 type AnyRecord = Record<string, unknown>;
 
 const HTTP_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'trace']);
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const CATEGORY_ROUTE_PREFIX: Record<string, string> = {
   API: 'api',
   Events: 'event',
@@ -27,9 +30,10 @@ const CATEGORY_ROUTE_PREFIX: Record<string, string> = {
 export class SapApiHubClient {
   constructor(private config: ServerConfig) {}
 
-  async validateSession(cookie: string): Promise<boolean> {
+  async validateSession(cookies: readonly Cookie[] | undefined): Promise<boolean> {
+    if (!Array.isArray(cookies)) return false;
     try {
-      await this.getJson('/api/1.0/containergroup/ContentTypes?$expand=containers($expand=logo)', cookie);
+      await this.getJson('/api/1.0/containergroup/ContentTypes?$expand=containers($expand=logo)', cookies);
       return true;
     } catch (error) {
       logger.warn('API Hub session validation failed', error);
@@ -37,15 +41,15 @@ export class SapApiHubClient {
     }
   }
 
-  async categories(cookie: string): Promise<{ categories: ApiHubCategory[]; raw: unknown }> {
-    const raw = await this.getJson('/api/1.0/containergroup/ContentTypes?$expand=containers($expand=logo)', cookie);
+  async categories(cookies: readonly Cookie[]): Promise<{ categories: ApiHubCategory[]; raw: unknown }> {
+    const raw = await this.getJson('/api/1.0/containergroup/ContentTypes?$expand=containers($expand=logo)', cookies);
     const containers = collectContainers(raw);
     const categories = containers.map(normalizeCategory).filter((category): category is ApiHubCategory => Boolean(category));
 
     return { categories, raw };
   }
 
-  async search(input: SearchInput, cookie: string): Promise<ApiHubSearchResponse> {
+  async search(input: SearchInput, cookies: readonly Cookie[]): Promise<ApiHubSearchResponse> {
     const query = new URLSearchParams();
     query.set('searchterm', input.q);
     query.set('$top', String(input.top));
@@ -59,7 +63,7 @@ export class SapApiHubClient {
       query.set('$type', JSON.stringify([input.artifactType]));
     }
 
-    const raw = await this.getJson(`/api/1.0/searchservice?${query.toString()}`, cookie);
+    const raw = await this.getJson(`/api/1.0/searchservice?${query.toString()}`, cookies);
     const results = normalizeSearchResults(raw, this.config.apiHubBaseUrl, input);
     const total = extractSearchTotal(raw);
 
@@ -72,27 +76,27 @@ export class SapApiHubClient {
     };
   }
 
-  async fetch(input: FetchInput, cookie: string): Promise<unknown> {
+  async fetch(input: FetchInput, cookies: readonly Cookie[]): Promise<unknown> {
     switch (input.kind) {
       case 'api':
-        return this.fetchApi(input.id, cookie);
+        return this.fetchApi(input.id, cookies);
       case 'event':
-        return this.fetchEvent(input.id, cookie, input.version);
+        return this.fetchEvent(input.id, cookies, input.version);
       case 'cdsview':
-        return this.fetchCdsView(input.id, cookie);
+        return this.fetchCdsView(input.id, cookies);
       case 'artifact':
-        return this.fetchGenericArtifact(input.id, requireArtifactType(input.artifactType), cookie);
+        return this.fetchGenericArtifact(input.id, requireArtifactType(input.artifactType), cookies);
       case 'package':
-        return this.fetchPackage({ id: input.id, includeArtifacts: true, top: 50 }, cookie);
+        return this.fetchPackage({ id: input.id, includeArtifacts: true, top: 50 }, cookies);
       default:
         assertNever(input.kind);
     }
   }
 
-  async resources(input: ResourcesInput, cookie: string): Promise<unknown> {
+  async resources(input: ResourcesInput, cookies: readonly Cookie[]): Promise<unknown> {
     switch (input.kind) {
       case 'api': {
-        const spec = await this.getApiSpecJson(input.id, cookie);
+        const spec = await this.getApiSpecJson(input.id, cookies);
         return {
           id: input.id,
           kind: input.kind,
@@ -101,8 +105,8 @@ export class SapApiHubClient {
         };
       }
       case 'event': {
-        const version = await this.resolveEventVersion(input.id, cookie, input.version);
-        const spec = await this.getEventSpecJson(input.id, cookie, version);
+        const version = await this.resolveEventVersion(input.id, cookies, input.version);
+        const spec = await this.getEventSpecJson(input.id, cookies, version);
         return {
           id: input.id,
           kind: input.kind,
@@ -112,7 +116,7 @@ export class SapApiHubClient {
         };
       }
       case 'cdsview': {
-        const detail = await this.fetchCdsView(input.id, cookie);
+        const detail = await this.fetchCdsView(input.id, cookies);
         return {
           id: input.id,
           kind: input.kind,
@@ -127,7 +131,7 @@ export class SapApiHubClient {
         };
       }
       case 'artifact': {
-        const value = await this.fetchGenericArtifactValue(input.id, requireArtifactType(input.artifactType), cookie);
+        const value = await this.fetchGenericArtifactValue(input.id, requireArtifactType(input.artifactType), cookies);
         return {
           id: input.id,
           kind: input.kind,
@@ -140,18 +144,18 @@ export class SapApiHubClient {
     }
   }
 
-  async spec(input: SpecInput, cookie: string): Promise<RawResponse> {
+  async spec(input: SpecInput, cookies: readonly Cookie[]): Promise<RawResponse> {
     validateSpecFormat(input.kind, input.format);
 
     switch (input.kind) {
       case 'api':
-        return this.getApiSpecRaw(input.id, input.format, cookie);
+        return this.getApiSpecRaw(input.id, input.format, cookies);
       case 'event': {
-        const version = await this.resolveEventVersion(input.id, cookie, input.version);
-        return this.getEventSpecRaw(input.id, input.format, cookie, version);
+        const version = await this.resolveEventVersion(input.id, cookies, input.version);
+        return this.getEventSpecRaw(input.id, input.format, cookies, version);
       }
       case 'cdsview': {
-        const value = await this.fetchCdsValue(input.id, cookie);
+        const value = await this.fetchCdsValue(input.id, cookies);
         if (value.json !== undefined) {
           return {
             url: `${this.config.apiHubBaseUrl}/odata/1.0/catalog.svc/CdsViewsContent.CdsViews('${odataKey(input.id)}')/$value`,
@@ -169,7 +173,7 @@ export class SapApiHubClient {
       }
       case 'artifact': {
         const artifactType = requireArtifactType(input.artifactType);
-        const value = await this.fetchGenericArtifactValue(input.id, artifactType, cookie);
+        const value = await this.fetchGenericArtifactValue(input.id, artifactType, cookies);
         return {
           url: `${this.config.apiHubBaseUrl}/odata/1.0/catalog.svc/Artifacts(Name='${odataKey(input.id)}',Type='${odataKey(artifactType)}')/$value`,
           status: 200,
@@ -182,14 +186,14 @@ export class SapApiHubClient {
     }
   }
 
-  async fetchPackage(input: PackageInput, cookie: string): Promise<unknown> {
+  async fetchPackage(input: PackageInput, cookies: readonly Cookie[]): Promise<unknown> {
     const key = odataKey(input.id);
     const metadata = await this.getJson(
       `/odata/1.0/catalog.svc/ContentPackages('${key}')?$format=json&$expand=Files,Urls`,
-      cookie
+      cookies
     ).catch(error => {
       logger.warn(`Package expanded metadata failed for ${input.id}; retrying without expand`, error);
-      return this.getJson(`/odata/1.0/catalog.svc/ContentPackages('${key}')?$format=json`, cookie);
+      return this.getJson(`/odata/1.0/catalog.svc/ContentPackages('${key}')?$format=json`, cookies);
     });
     const packageMetadata = unwrapOData(metadata) as AnyRecord;
 
@@ -197,7 +201,7 @@ export class SapApiHubClient {
     if (input.includeArtifacts) {
       const rawArtifacts = await this.getJson(
         `/odata/1.0/catalog.svc/ContentPackages('${key}')/Artifacts?$format=json&$top=${input.top}`,
-        cookie
+        cookies
       );
       artifacts = unwrapODataCollection(rawArtifacts).filter(isRecord);
     }
@@ -218,13 +222,13 @@ export class SapApiHubClient {
     };
   }
 
-  private async fetchApi(id: string, cookie: string): Promise<unknown> {
+  private async fetchApi(id: string, cookies: readonly Cookie[]): Promise<unknown> {
     const metadata = await this.getJson(
       `/odata/1.0/catalog.svc/APIContent.APIs('${odataKey(id)}')?$select=*&$format=json`,
-      cookie
+      cookies
     );
     const entity = unwrapOData(metadata) as AnyRecord;
-    const spec = await this.getApiSpecJson(id, cookie).catch(error => {
+    const spec = await this.getApiSpecJson(id, cookies).catch(error => {
       logger.warn(`Could not fetch OpenAPI JSON for API ${id}`, error);
       return undefined;
     });
@@ -253,18 +257,18 @@ export class SapApiHubClient {
     };
   }
 
-  private async fetchEvent(id: string, cookie: string, requestedVersion?: string): Promise<unknown> {
+  private async fetchEvent(id: string, cookies: readonly Cookie[], requestedVersion?: string): Promise<unknown> {
     const metadata = await this.getJson(
       `/odata/1.0/catalog.svc/EventContent.Events('${odataKey(id)}')?$select=*&$format=json`,
-      cookie
+      cookies
     );
     const entity = unwrapOData(metadata) as AnyRecord;
-    const versions = await this.fetchEventVersions(id, cookie).catch(error => {
+    const versions = await this.fetchEventVersions(id, cookies).catch(error => {
       logger.warn(`Could not fetch event versions for ${id}`, error);
       return [];
     });
     const version = requestedVersion || pickString(entity, 'Version') || pickString(versions[0], 'Version', 'Name') || pickString(entity, 'Release');
-    const spec = version ? await this.getEventSpecJson(id, cookie, version).catch(error => {
+    const spec = version ? await this.getEventSpecJson(id, cookies, version).catch(error => {
       logger.warn(`Could not fetch AsyncAPI JSON for event ${id} version ${version}`, error);
       return undefined;
     }) : undefined;
@@ -286,20 +290,20 @@ export class SapApiHubClient {
     };
   }
 
-  private async fetchCdsView(id: string, cookie: string): Promise<unknown> {
+  private async fetchCdsView(id: string, cookies: readonly Cookie[]): Promise<unknown> {
     const entityResponse = await this.getJson(
       `/odata/1.0/catalog.svc/CdsViewsContent.CdsViews('${odataKey(id)}')?$format=json`,
-      cookie
+      cookies
     );
     const entity = unwrapOData(entityResponse) as AnyRecord;
-    const value = await this.fetchCdsValue(id, cookie).catch(error => {
+    const value = await this.fetchCdsValue(id, cookies).catch(error => {
       logger.warn(`Could not fetch CDS $value for ${id}`, error);
       return undefined;
     });
     const valueJson = isRecord(value?.json) ? value.json : undefined;
     const artifact = await this.getJson(
       `/odata/1.0/catalog.svc/Artifacts(Name='${odataKey(id)}',Type='CDSVIEW')?$format=json&$expand=ContentPackages/Files,ContentPackages/Urls`,
-      cookie
+      cookies
     ).then(unwrapOData).catch(error => {
       logger.warn(`Could not fetch generic CDS artifact metadata for ${id}`, error);
       return undefined;
@@ -332,13 +336,13 @@ export class SapApiHubClient {
     };
   }
 
-  private async fetchGenericArtifact(id: string, artifactType: string, cookie: string): Promise<unknown> {
+  private async fetchGenericArtifact(id: string, artifactType: string, cookies: readonly Cookie[]): Promise<unknown> {
     const metadata = await this.getJson(
       `/odata/1.0/catalog.svc/Artifacts(Name='${odataKey(id)}',Type='${odataKey(artifactType)}')?$format=json`,
-      cookie
+      cookies
     );
     const entity = unwrapOData(metadata) as AnyRecord;
-    const value = await this.fetchGenericArtifactValue(id, artifactType, cookie).catch(error => {
+    const value = await this.fetchGenericArtifactValue(id, artifactType, cookies).catch(error => {
       logger.warn(`Could not fetch generic artifact $value for ${artifactType}/${id}`, error);
       return undefined;
     });
@@ -362,10 +366,10 @@ export class SapApiHubClient {
     };
   }
 
-  private async fetchCdsValue(id: string, cookie: string): Promise<GenericValue> {
+  private async fetchCdsValue(id: string, cookies: readonly Cookie[]): Promise<GenericValue> {
     const raw = await this.getRaw(
       `/odata/1.0/catalog.svc/CdsViewsContent.CdsViews('${odataKey(id)}')/$value`,
-      cookie,
+      cookies,
       'application/json, text/plain, */*'
     );
     return {
@@ -375,10 +379,10 @@ export class SapApiHubClient {
     };
   }
 
-  private async fetchGenericArtifactValue(id: string, artifactType: string, cookie: string): Promise<GenericValue> {
+  private async fetchGenericArtifactValue(id: string, artifactType: string, cookies: readonly Cookie[]): Promise<GenericValue> {
     const raw = await this.getRaw(
       `/odata/1.0/catalog.svc/Artifacts(Name='${odataKey(id)}',Type='${odataKey(artifactType)}')/$value`,
-      cookie,
+      cookies,
       'application/json, application/xml, text/plain, */*'
     );
     return {
@@ -388,51 +392,51 @@ export class SapApiHubClient {
     };
   }
 
-  private async fetchEventVersions(id: string, cookie: string): Promise<AnyRecord[]> {
+  private async fetchEventVersions(id: string, cookies: readonly Cookie[]): Promise<AnyRecord[]> {
     const raw = await this.getJson(
       `/odata/1.0/catalog.svc/EventContent.Events('${odataKey(id)}')/Versions?$format=json`,
-      cookie
+      cookies
     );
     return unwrapODataCollection(raw).filter(isRecord);
   }
 
-  private async resolveEventVersion(id: string, cookie: string, requestedVersion?: string): Promise<string | undefined> {
+  private async resolveEventVersion(id: string, cookies: readonly Cookie[], requestedVersion?: string): Promise<string | undefined> {
     if (requestedVersion) return requestedVersion;
-    const versions = await this.fetchEventVersions(id, cookie).catch(() => []);
+    const versions = await this.fetchEventVersions(id, cookies).catch(() => []);
     return pickString(versions[0], 'Version', 'Name', 'Release');
   }
 
-  private async getApiSpecJson(id: string, cookie: string): Promise<unknown> {
-    const raw = await this.getApiSpecRaw(id, 'json', cookie);
+  private async getApiSpecJson(id: string, cookies: readonly Cookie[]): Promise<unknown> {
+    const raw = await this.getApiSpecRaw(id, 'json', cookies);
     return parseJsonRequired(raw.text, `OpenAPI JSON for ${id}`);
   }
 
-  private async getEventSpecJson(id: string, cookie: string, version?: string): Promise<unknown> {
-    const raw = await this.getEventSpecRaw(id, 'json', cookie, version);
+  private async getEventSpecJson(id: string, cookies: readonly Cookie[], version?: string): Promise<unknown> {
+    const raw = await this.getEventSpecRaw(id, 'json', cookies, version);
     return parseJsonRequired(raw.text, `AsyncAPI JSON for ${id}`);
   }
 
-  private async getApiSpecRaw(id: string, format: SpecFormat, cookie: string): Promise<RawResponse> {
+  private async getApiSpecRaw(id: string, format: SpecFormat, cookies: readonly Cookie[]): Promise<RawResponse> {
     return this.getRaw(
       `/odata/1.0/catalog.svc/APIContent.APIs('${odataKey(id)}')/$value?type=${encodeURIComponent(format)}`,
-      cookie,
+      cookies,
       acceptForFormat(format)
     );
   }
 
-  private async getEventSpecRaw(id: string, format: SpecFormat, cookie: string, version?: string): Promise<RawResponse> {
+  private async getEventSpecRaw(id: string, format: SpecFormat, cookies: readonly Cookie[], version?: string): Promise<RawResponse> {
     const params = new URLSearchParams();
     params.set('type', format);
     if (version) params.set('Version', version);
     return this.getRaw(
       `/odata/1.0/catalog.svc/EventContent.Events('${odataKey(id)}')/$value?${params.toString()}`,
-      cookie,
+      cookies,
       acceptForFormat(format)
     );
   }
 
-  private async getJson(path: string, cookie: string): Promise<unknown> {
-    const raw = await this.getRaw(path, cookie, 'application/json');
+  private async getJson(path: string, cookies: readonly Cookie[]): Promise<unknown> {
+    const raw = await this.getRaw(path, cookies, 'application/json');
     try {
       return normalizeSapDates(JSON.parse(raw.text));
     } catch (error) {
@@ -440,12 +444,19 @@ export class SapApiHubClient {
     }
   }
 
-  private async getRaw(path: string, cookie: string, accept: string): Promise<RawResponse> {
+  private async getRaw(path: string, cookies: readonly Cookie[], accept: string, redirects = 0): Promise<RawResponse> {
     const url = new URL(path, this.config.apiHubBaseUrl);
+    const nowSeconds = Date.now() / 1000;
+    const scoped = cookies.filter(cookie => matchesRequestUrl(cookie, url, nowSeconds));
+    const cookie = serializeCookies(scoped.sort((left, right) => right.path.length - left.path.length));
+    if (!cookie) {
+      throw new Error('SESSION_EXPIRED: No API Hub session cookies match the request URL');
+    }
     logger.info(`GET ${url.toString()}`);
 
     const response = await fetch(url, {
       method: 'GET',
+      redirect: 'manual',
       headers: {
         accept,
         'accept-language': 'en-US,en;q=0.9',
@@ -454,6 +465,17 @@ export class SapApiHubClient {
         'user-agent': `sap-api-hub-mcp/${PACKAGE_VERSION}`
       }
     });
+
+    const location = response.headers.get('location');
+    if (location && REDIRECT_STATUSES.has(response.status)) {
+      await response.body?.cancel();
+      const target = new URL(location, url);
+      if (target.origin !== url.origin || target.username || target.password) {
+        throw new Error('SESSION_EXPIRED: API Hub redirected outside its configured origin');
+      }
+      if (redirects >= 20) throw new Error('API Hub exceeded the redirect limit');
+      return this.getRaw(target.href, cookies, accept, redirects + 1);
+    }
 
     const contentType = response.headers.get('content-type') || '';
     const text = await response.text();
@@ -473,6 +495,23 @@ export class SapApiHubClient {
       text
     };
   }
+}
+
+function matchesRequestUrl(cookie: Cookie, url: URL, nowSeconds: number): boolean {
+  if (!cookie || typeof cookie.domain !== 'string' || typeof cookie.path !== 'string' ||
+      typeof cookie.name !== 'string' || !cookie.name || typeof cookie.value !== 'string' ||
+      typeof cookie.secure !== 'boolean' || (cookie.secure && url.protocol !== 'https:') ||
+      (cookie.expires !== -1 && !(cookie.expires > nowSeconds))) {
+    return false;
+  }
+
+  const domain = cookie.domain.toLowerCase();
+  const hostMatches = domain.startsWith('.')
+    ? url.hostname === domain.slice(1) || url.hostname.endsWith(domain)
+    : url.hostname === domain;
+  const path = cookie.path;
+  return hostMatches && path.startsWith('/') &&
+    (url.pathname === path || url.pathname.startsWith(path.endsWith('/') ? path : `${path}/`));
 }
 
 function normalizeCategory(container: AnyRecord): ApiHubCategory | undefined {
