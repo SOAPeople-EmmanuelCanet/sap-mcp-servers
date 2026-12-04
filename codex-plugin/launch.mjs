@@ -56,23 +56,33 @@ async function browserPath(data) {
 }
 
 async function passportFile() {
-  const profile = join(homedir(), '.AugmentedConsultant');
-  const pointer = join(profile, 'passport-env-path.txt');
-  const override = process.env.RTS_SAP_PASSPORT_ENV ||
-    (await exists(pointer) ? (await readFile(pointer, 'utf8')).replace(/^\uFEFF/, '').trim() : '');
+  const preferred = join(homedir(), '.rts-ai-tools');
+  const previous = join(homedir(), '.AugmentedConsultant');
+  let override = process.env.RTS_SAP_PASSPORT_ENV;
+  for (const profile of [preferred, previous]) {
+    const pointer = join(profile, 'passport-env-path.txt');
+    if (!override && await exists(pointer)) {
+      override = (await readFile(pointer, 'utf8')).replace(/^\uFEFF/, '').trim();
+    }
+  }
   if (override) {
     if (!isAbsolute(override)) throw new Error('The custom Passport environment file must use an absolute path.');
     return { path: override, format: 'env' };
   }
 
-  const directories = [join(profile, '.passport'), join(profile, 'MCPs', '.passport')];
-  for (const [file, format] of [['.env', 'env'], ['credential.json', 'legacy']]) {
-    for (const directory of directories) {
-      const path = join(directory, file);
-      if (await exists(path)) return { path, format };
-    }
+  const currentVault = join(preferred, '.passport');
+  const previousVaults = [join(previous, '.passport'), join(previous, 'MCPs', '.passport')];
+  const candidates = [
+    { path: join(currentVault, '.env'), format: 'env' },
+    { path: join(currentVault, 'credential.json'), format: 'legacy' },
+    ...previousVaults.map(vault => ({ path: join(vault, '.env'), format: 'env' })),
+    ...previousVaults.map(vault => ({ path: join(vault, 'credential.json'), format: 'legacy' })),
+  ];
+  for (const candidate of candidates) {
+    if (await exists(candidate.path)) return candidate;
   }
 }
+
 
 async function readLegacyPassport(path) {
   const command = String.raw`
