@@ -1,10 +1,12 @@
+const SAP_FOR_ME_IDENTITY_HOST = 'sapit-forme-prod.authentication.eu11.hana.ondemand.com';
 /** Fail closed: browser sessions may communicate only with SAP hosts. */
 export function isAllowedSapBrowserUrl(value) {
     try {
         const url = new URL(value);
         const host = url.hostname;
         return url.protocol === 'https:' && !url.username && !url.password &&
-            (host === 'sap.com' || host.endsWith('.sap.com') || host === 'cloud.sap' || host.endsWith('.cloud.sap')) &&
+            ((host === SAP_FOR_ME_IDENTITY_HOST && !url.port) ||
+                host === 'sap.com' || host.endsWith('.sap.com') || host === 'cloud.sap' || host.endsWith('.cloud.sap')) &&
             !decodeURIComponent(url.pathname).toLowerCase().includes('coveo');
     }
     catch {
