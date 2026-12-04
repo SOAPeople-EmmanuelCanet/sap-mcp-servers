@@ -1,0 +1,106 @@
+name: Build Codex plugin
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/codex-plugin.yml'
+      - 'codex/**'
+      - 'packages/**'
+      - 'scripts/package-codex-plugin.mjs'
+      - 'package*.json'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/codex-plugin.yml'
+      - 'codex/**'
+      - 'packages/**'
+      - 'scripts/package-codex-plugin.mjs'
+      - 'package*.json'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codex-plugin-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: windows-latest
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Build and collect the Windows plugin
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $env:RUNNER_TEMP 'sap-plugin-browsers'
+          npm ci
+          npm run build
+          node node_modules/playwright/cli.js install chromium --only-shell
+          npm prune --omit=dev --ignore-scripts
+
+          $archive = Join-Path $env:RUNNER_TEMP 'sap-chromium.tar.gz'
+          tar.exe -czf $archive --exclude .links -C $env:PLAYWRIGHT_BROWSERS_PATH .
+          $license = Join-Path (Split-Path (node -p process.execPath)) 'LICENSE'
+          if (-not (Test-Path -LiteralPath $license)) {
+            $license = Join-Path $env:RUNNER_TEMP 'node-LICENSE'
+            $version = node -p process.version
+            Invoke-WebRequest "https://raw.githubusercontent.com/nodejs/node/$version/LICENSE" -OutFile $license
+          }
+          $package = Join-Path $env:RUNNER_TEMP 'codex-plugin'
+          node scripts/package-codex-plugin.mjs $package $archive $license "0.1.$env:GITHUB_RUN_NUMBER"
+          node codex/smoke.mjs $package
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sap-mcp-codex-windows-x64
+          path: ${{ runner.temp }}/codex-plugin/
+          if-no-files-found: error
+          include-hidden-files: true
+
+  publish:
+    needs: package
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: sap-mcp-codex-windows-x64
+          path: ${{ runner.temp }}/codex-distribution/codex-plugin
+      - name: Publish the tested package to the Git marketplace ref
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/codex-distribution"
+          export GIT_INDEX_FILE="$RUNNER_TEMP/codex-distribution.index"
+          export GIT_AUTHOR_NAME='github-actions[bot]'
+          export GIT_AUTHOR_EMAIL='41898282+github-actions[bot]@users.noreply.github.com'
+          export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME"
+          export GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
+
+          if find "$stage" -type f -size +95M -print -quit | grep -q .; then
+            echo 'The distribution contains a file too large for GitHub.' >&2
+            exit 1
+          fi
+          git --git-dir="$GITHUB_WORKSPACE/.git" --work-tree="$stage" add --force --all
+          tree=$(git write-tree)
+          ref=refs/heads/codex-plugin-windows-x64
+          parent=()
+          if [[ -n $(git ls-remote --heads origin "$ref") ]]; then
+            git fetch --depth=1 origin "$ref"
+            parent=(-p "$(git rev-parse FETCH_HEAD)")
+          fi
+          commit=$(git commit-tree "$tree" "${parent[@]}" -m "build(ci): publish SAP Codex plugin from $GITHUB_SHA")
+          git push origin "$commit:$ref"
