@@ -4,12 +4,10 @@ Install **SAP MCP Servers** from the **rts-ai-tools** marketplace, then open a n
 
 ## SAP Passport
 
-The launcher reuses the Passport created by AugmentedConsultant. It checks these files in order:
+The launcher first checks %USERPROFILE%\.rts-ai-tools\.passport for .env, then for a legacy credential.json. It can also use .env or credential.json from the older %USERPROFILE%\.AugmentedConsultant\.passport and %USERPROFILE%\.AugmentedConsultant\MCPs\.passport locations.
 
-1. `%USERPROFILE%\.AugmentedConsultant\.passport\.env`
-2. `%USERPROFILE%\.AugmentedConsultant\MCPs\.passport\.env`
+For a custom installation, write the absolute path of the private Passport environment file on one line in %USERPROFILE%\.rts-ai-tools\passport-env-path.txt. The .env file needs PFX_PATH (absolute or relative to that file) and PFX_PASSPHRASE. Keep the .env and PFX accessible only to your Windows account. Legacy credential.json is decrypted using the Windows account that originally saved it. Keep existing Windows certificate provisioning for SAP Notes until live attachment retrieval with the PFX alone has been verified.
 
-If those files are absent, it also reads the older `credential.json` in either `.passport` directory using the Windows account that saved it. The launcher leaves the saved file in place. For a custom installation, write the absolute path of the private Passport environment file on one line in `%USERPROFILE%\.AugmentedConsultant\passport-env-path.txt`. If you have no existing configuration, prepare a SAP Passport with the Passport component of AugmentedConsultant or create a private `.env` in the first location. It needs `PFX_PATH` (absolute or relative to that file) and `PFX_PASSPHRASE`. Keep that file and the PFX accessible only to your Windows account. The launcher loads those two values at runtime. Keep existing Windows certificate provisioning for SAP Notes until live attachment retrieval with the PFX alone has been verified.
 
 ## Distribution
 

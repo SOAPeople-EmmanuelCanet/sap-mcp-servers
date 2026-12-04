@@ -20,29 +20,37 @@ try {
     "ConvertFrom-SecureString (ConvertTo-SecureString 'synthetic-passphrase' -AsPlainText -Force)"],
     { encoding: 'utf8', env: { ...env, PSModulePath: join(dirname(powershell), 'Modules') } }).trim();
   await writeFile(join(vault, 'credential.json'), JSON.stringify({ Path: 'synthetic.pfx', Passphrase: encrypted }));
+  const preferredProfile = join(data, 'current-profile');
+  const preferredVault = join(preferredProfile, '.rts-ai-tools', '.passport');
+  const previousVault = join(preferredProfile, '.AugmentedConsultant', 'MCPs', '.passport');
+  await mkdir(preferredVault, { recursive: true });
+  await mkdir(previousVault, { recursive: true });
+  await writeFile(join(preferredVault, '.env'), 'PFX_PATH=synthetic.pfx\nPFX_PASSPHRASE=synthetic-passphrase\n');
+  await writeFile(join(previousVault, '.env'), '# Incomplete older configuration\n');
   const { mcpServers } = JSON.parse(await readFile(join(root, 'mcp.json'), 'utf8'));
   assert.equal(Object.keys(mcpServers).length, 3);
   const starts = await Promise.allSettled(Object.entries(mcpServers).map(async ([name, server]) => {
     const expand = value => value.replaceAll('${PLUGIN_ROOT}', root);
     const legacy = name === 'soa-sap-notes';
+    const current = name === 'soa-sap-api-hub';
+    const userProfile = legacy ? profile : preferredProfile;
     const transport = new StdioClientTransport({
       command: resolve(root, server.command),
       args: server.args.map(expand),
       cwd: expand(server.cwd),
-      env: { ...env, ...server.env, ...(legacy ? { USERPROFILE: profile, RTS_SAP_PASSPORT_ENV: '' } : {}) },
-      stderr: legacy ? 'pipe' : 'inherit',
+      env: { ...env, ...server.env, ...(legacy || current ? { USERPROFILE: userProfile, RTS_SAP_PASSPORT_ENV: '' } : {}) },
+      stderr: legacy || current ? 'pipe' : 'inherit',
     });
-    let legacyConfigured = false;
     let diagnostic = '';
     transport.stderr?.on('data', chunk => {
       diagnostic += chunk.toString();
-      legacyConfigured ||= diagnostic.includes('"hasCertificate":true');
     });
     const client = new Client({ name: 'codex-plugin-smoke', version: '1.0.0' });
     try {
       await client.connect(transport, { timeout: 10000 });
       const { tools } = await client.listTools(undefined, { timeout: 10000 });
-      if (legacy) assert.ok(legacyConfigured, 'SAP Notes did not load the synthetic legacy Passport.');
+      if (legacy) assert.ok(diagnostic.includes('"hasCertificate":true'), 'SAP Notes did not load the synthetic legacy Passport.');
+      if (current) assert.ok(!diagnostic.includes('No SAP auth credentials configured'), 'API Hub did not prefer the .rts-ai-tools Passport.');
       assert.ok(tools.length, name + ' returned no tools');
       console.log(name + ': ' + tools.length + ' tools');
     } finally {
