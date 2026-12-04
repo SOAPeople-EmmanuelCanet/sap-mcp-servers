@@ -1,0 +1,14 @@
+{
+  "name": "sap-mcp-servers",
+  "version": "0.1.1",
+  "description": "SAP API Hub, Road Map Explorer and SAP Notes for Windows x64 using a local SAP Passport.",
+  "license": "Apache-2.0",
+  "extensions": {
+    "com.openai": {
+      "requires_local_executor": true,
+      "interface": {
+        "displayName": "SAP MCP Servers"
+      }
+    }
+  }
+}

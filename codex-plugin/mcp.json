@@ -1,0 +1,40 @@
+{
+  "mcpServers": {
+    "soa-sap-api-hub": {
+      "type": "stdio",
+      "command": "./runtime/node.exe",
+      "args": [
+        "${PLUGIN_ROOT}/launch.mjs",
+        "api-hub"
+      ],
+      "cwd": "${PLUGIN_ROOT}",
+      "env": {
+        "NODE_USE_SYSTEM_CA": "1"
+      }
+    },
+    "soa-sap-roadmap": {
+      "type": "stdio",
+      "command": "./runtime/node.exe",
+      "args": [
+        "${PLUGIN_ROOT}/launch.mjs",
+        "roadmap"
+      ],
+      "cwd": "${PLUGIN_ROOT}",
+      "env": {
+        "NODE_USE_SYSTEM_CA": "1"
+      }
+    },
+    "soa-sap-notes": {
+      "type": "stdio",
+      "command": "./runtime/node.exe",
+      "args": [
+        "${PLUGIN_ROOT}/launch.mjs",
+        "notes"
+      ],
+      "cwd": "${PLUGIN_ROOT}",
+      "env": {
+        "NODE_USE_SYSTEM_CA": "1"
+      }
+    }
+  }
+}

@@ -1,0 +1,1 @@
+{"version":3,"file":"logger.d.ts","sourceRoot":"","sources":["../src/logger.ts"],"names":[],"mappings":"AAgDA,eAAO,MAAM,MAAM;gBA7BH,MAAM,QAAQ,GAAG;iBAKhB,MAAM,QAAQ,GAAG;gBAKlB,MAAM,QAAQ,GAAG;iBAQhB,MAAM,QAAQ,GAAG;CAiChC,CAAC;AAGH,eAAO,MAAM,UAAU,KAAiE,CAAC;AACzF,eAAO,MAAM,SAAS,KAAgE,CAAC;AACvF,eAAO,MAAM,YAAY,KAAmE,CAAC"}

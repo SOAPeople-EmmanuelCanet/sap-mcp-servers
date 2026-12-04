@@ -1,0 +1,68 @@
+{
+  "name": "@marianfoo/sap-mcp-auth",
+  "version": "0.1.3",
+  "description": "Shared SAP IAS browser login and session module for SAP MCP servers (Playwright-based).",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "package.json"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "clean": "rimraf dist",
+    "test": "vitest run",
+    "test:browser": "npm run build && node --test test/*.browser.mjs",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "prepack": "npm run clean && npm run build",
+    "prepublishOnly": "npm run clean && npm run build",
+    "pack:check": "npm pack --dry-run"
+  },
+  "keywords": [
+    "sap",
+    "mcp",
+    "model-context-protocol",
+    "authentication",
+    "playwright",
+    "ias",
+    "sso"
+  ],
+  "author": "marianfoo",
+  "license": "Apache-2.0",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/marianfoo/sap-mcp-servers.git",
+    "directory": "packages/auth"
+  },
+  "homepage": "https://github.com/marianfoo/sap-mcp-servers/tree/main/packages/auth#readme",
+  "bugs": {
+    "url": "https://github.com/marianfoo/sap-mcp-servers/issues"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "peerDependencies": {
+    "playwright": ">=1.40 <2"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.4",
+    "playwright": "^1.64.1",
+    "rimraf": "^6.0.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.0.5"
+  }
+}

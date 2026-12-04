@@ -1,0 +1,299 @@
+import { protectSapBrowser } from './network-policy.js';
+import { existsSync, readFileSync } from 'fs';
+import { resolve as resolvePath } from 'path';
+import { chromium, firefox, webkit } from 'playwright';
+import { AuthenticationError, BrowserNotFoundError, CertificateLoadError } from './errors.js';
+import { defaultLogger } from './logger.js';
+import { loadCachedToken, removeCachedToken, saveCachedToken } from './cookie-cache.js';
+import { loadSharedSsoStorageState, loadSharedSsoToken, saveSharedSsoStorageState } from './sso-storage-state.js';
+import { selectCookies, serializeCookies } from './cookie-scope.js';
+import { performCertificateNavigation, performInteractiveLogin, performPasswordLogin } from './ias-login.js';
+const EXPIRY_BUFFER_MS = 5 * 60 * 1000;
+const CERTIFICATE_ORIGIN = 'https://accounts.sap.com';
+const BROWSERS = { chromium, firefox, webkit };
+export class SapWebAuthenticator {
+    config;
+    profile;
+    authState = {};
+    sessionPromise = null;
+    browser = null;
+    context = null;
+    page = null;
+    skipSharedSsoOnce = false;
+    log;
+    constructor(config, profile) {
+        this.config = config;
+        this.profile = profile;
+        this.log = config.logger ?? defaultLogger;
+        if (config.tokenCacheFile)
+            this.log.warn(`${profile.serviceName} token cache: ${resolvePath(config.tokenCacheFile)}`);
+        if (config.ssoStorageStateFile) {
+            this.log.warn(`Shared SAP SSO state: ${resolvePath(config.ssoStorageStateFile)}`);
+        }
+    }
+    /**
+     * Returns a valid authenticated session, performing login if needed.
+     * Single-flight: concurrent callers share one in-progress attempt.
+     */
+    async ensureSession() {
+        if (this.isStateValid()) {
+            return this.buildSession();
+        }
+        if (this.sessionPromise) {
+            return this.sessionPromise;
+        }
+        this.sessionPromise = this.performAuth();
+        try {
+            return await this.sessionPromise;
+        }
+        finally {
+            this.sessionPromise = null;
+        }
+    }
+    /** Drop cached state (memory + disk) and force a fresh login on next ensureSession(). */
+    invalidateAuth() {
+        this.log.warn(`Invalidating cached ${this.profile.serviceName} authentication`);
+        this.authState = {};
+        this.skipSharedSsoOnce = true;
+        removeCachedToken(this.config.tokenCacheFile, this.log);
+    }
+    /** Force a fresh login (used by HEADFUL "login only" flows to mint shared SSO state). */
+    async loginOnly() {
+        this.invalidateAuth();
+        return this.ensureSession();
+    }
+    async destroy() {
+        this.authState = {};
+        await this.cleanup();
+    }
+    async performAuth() {
+        await this.authenticate();
+        if (!this.authState.token) {
+            throw new AuthenticationError('Authentication completed but no cookies were captured');
+        }
+        return this.buildSession();
+    }
+    buildSession() {
+        return {
+            cookieHeader: this.authState.token,
+            cookies: this.authState.cookies ?? [],
+            expiresAt: this.authState.expiresAt,
+            storageStateFile: this.config.ssoStorageStateFile,
+            authMethod: this.authState.authMethod ?? 'password'
+        };
+    }
+    isStateValid() {
+        if (!this.authState.token || !this.authState.expiresAt)
+            return false;
+        return Date.now() < this.authState.expiresAt - EXPIRY_BUFFER_MS;
+    }
+    applyState(cached) {
+        this.authState = {
+            token: cached.access_token,
+            cookies: cached.cookies,
+            expiresAt: cached.expiresAt,
+            authMethod: cached.authMethod
+        };
+    }
+    resolveAuthMethod() {
+        const hasPassword = !!(this.config.sapUsername && this.config.sapPassword);
+        const hasCertificate = !!(this.config.pfxPath && this.config.pfxPassphrase);
+        if (this.config.authMethod === 'password') {
+            if (!hasPassword)
+                throw new AuthenticationError('Password auth requested but SAP_USERNAME or SAP_PASSWORD is not set');
+            return 'password';
+        }
+        if (this.config.authMethod === 'certificate') {
+            if (!hasCertificate)
+                throw new AuthenticationError('Certificate auth requested but PFX_PATH or PFX_PASSPHRASE is not set');
+            return 'certificate';
+        }
+        if (this.config.authMethod === 'interactive') {
+            if (!this.config.headful)
+                throw new AuthenticationError('Interactive auth requested but HEADFUL is not true');
+            return 'interactive';
+        }
+        if (hasPassword) {
+            this.log.warn('Auto auth: using username/password authentication');
+            return 'password';
+        }
+        if (hasCertificate) {
+            this.log.warn('Auto auth: using SAP Passport certificate authentication');
+            return 'certificate';
+        }
+        if (this.config.ssoStorageStateFile && this.config.headful) {
+            this.log.warn('Auto auth: no credentials configured, using interactive browser login');
+            return 'interactive';
+        }
+        throw new AuthenticationError('No authentication credentials configured. Set SAP_USERNAME + SAP_PASSWORD, PFX_PATH + PFX_PASSPHRASE, ' +
+            'or SAP_SSO_STORAGE_STATE with HEADFUL=true for interactive login.');
+    }
+    prepareClientCertificate() {
+        const certPath = this.config.pfxPath;
+        try {
+            if (!existsSync(certPath)) {
+                throw new Error(`PFX file not found: ${certPath}`);
+            }
+            return {
+                origin: CERTIFICATE_ORIGIN,
+                pfx: readFileSync(certPath),
+                passphrase: this.config.pfxPassphrase
+            };
+        }
+        catch (error) {
+            throw new CertificateLoadError(certPath, error);
+        }
+    }
+    async launchBrowser(headless) {
+        const type = this.config.browserType ?? 'chromium';
+        const launcher = BROWSERS[type];
+        if (!launcher)
+            throw new BrowserNotFoundError(type);
+        const maxRetries = this.config.launchRetries ?? 3;
+        let lastError = null;
+        for (let attempt = 1; attempt <= maxRetries; attempt++) {
+            try {
+                return await launcher.launch({ headless });
+            }
+            catch (error) {
+                lastError = error;
+                const message = lastError.message;
+                this.log.error(`Browser launch failed (attempt ${attempt}/${maxRetries}): ${message}`);
+                if ((message.includes('pthread_create') || message.includes('Resource temporarily unavailable')) && attempt < maxRetries) {
+                    const delayMs = Math.pow(2, attempt) * 1000;
+                    this.log.warn(`Resource exhaustion, retrying in ${delayMs / 1000}s...`);
+                    await new Promise(resolve => setTimeout(resolve, delayMs));
+                    continue;
+                }
+                if (attempt >= maxRetries)
+                    break;
+                await new Promise(resolve => setTimeout(resolve, 1000));
+            }
+        }
+        throw lastError ?? new BrowserNotFoundError(type);
+    }
+    async authenticate() {
+        const cached = loadCachedToken(this.config.tokenCacheFile, this.log);
+        if (cached && Date.now() < cached.expiresAt - EXPIRY_BUFFER_MS) {
+            if (this.profile.validateSession) {
+                this.log.warn(`Validating cached ${this.profile.serviceName} cookies`);
+                if (await this.profile.validateSession(cached.access_token, cached.cookies)) {
+                    this.log.warn(`Using cached ${this.profile.serviceName} cookies`);
+                    this.applyState(cached);
+                    return;
+                }
+                this.log.warn(`Cached ${this.profile.serviceName} cookies failed validation; forcing fresh authentication`);
+                removeCachedToken(this.config.tokenCacheFile, this.log);
+            }
+            else {
+                this.log.warn(`Using cached ${this.profile.serviceName} cookies`);
+                this.applyState(cached);
+                return;
+            }
+        }
+        if (this.config.sharedSsoTokenFastPath && !this.skipSharedSsoOnce) {
+            const sso = loadSharedSsoToken(this.config.ssoStorageStateFile, this.config.maxSessionAgeH, this.log);
+            if (sso && (!this.profile.validateSession || await this.profile.validateSession(sso.access_token, sso.cookies))) {
+                this.log.warn('Using shared SAP SSO browser state');
+                this.applyState(sso);
+                saveCachedToken(this.config.tokenCacheFile, sso, this.log);
+                return;
+            }
+            if (sso)
+                this.log.warn(`Shared SAP SSO cookies failed ${this.profile.serviceName} validation; forcing fresh authentication`);
+        }
+        else if (this.skipSharedSsoOnce) {
+            this.log.warn('Skipping shared SAP SSO browser state for this authentication retry');
+            this.skipSharedSsoOnce = false;
+        }
+        const authMethod = this.resolveAuthMethod();
+        const headless = !this.config.headful;
+        const startTime = Date.now();
+        this.log.warn(`Starting ${this.profile.serviceName} authentication (method: ${authMethod}, headless: ${headless})`);
+        try {
+            this.browser = await this.launchBrowser(headless);
+            const contextOptions = {
+                // Verify the server before sending SAP credentials or session cookies.
+                ignoreHTTPSErrors: false,
+                locale: 'en-US',
+                viewport: { width: 1440, height: 900 }
+            };
+            if (this.profile.userAgent) {
+                contextOptions.userAgent = this.profile.userAgent;
+            }
+            const sharedState = loadSharedSsoStorageState(this.config.ssoStorageStateFile, this.log);
+            if (sharedState) {
+                contextOptions.storageState = sharedState;
+                this.log.warn(`Loading shared SAP SSO browser state from ${this.config.ssoStorageStateFile}`);
+            }
+            if (authMethod === 'certificate') {
+                contextOptions.clientCertificates = [this.prepareClientCertificate()];
+            }
+            try {
+                this.context = await this.browser.newContext({ ...contextOptions, serviceWorkers: 'block' });
+            }
+            catch (error) {
+                if (!sharedState)
+                    throw error;
+                // Playwright validates cookie/origin fields. If it cannot restore them,
+                // retry with an empty context; never delete another server's shared file.
+                this.log.warn('Could not restore shared SAP SSO state; starting a fresh browser login');
+                delete contextOptions.storageState;
+                this.context = await this.browser.newContext({ ...contextOptions, serviceWorkers: 'block' });
+            }
+            await protectSapBrowser(this.context);
+            this.page = await this.context.newPage();
+            this.page.on('dialog', dialog => {
+                this.log.warn(`Dialog appeared: ${dialog.type()} ${dialog.message()}`);
+                dialog.dismiss().catch(() => { });
+            });
+            if (authMethod === 'password') {
+                await performPasswordLogin(this.page, this.config, this.profile, this.log);
+            }
+            else if (authMethod === 'certificate') {
+                await performCertificateNavigation(this.page, this.config, this.profile, this.log);
+            }
+            else {
+                await performInteractiveLogin(this.page, this.config, this.profile, this.log);
+            }
+            await this.page.waitForTimeout(1500);
+            const allCookies = await this.context.cookies();
+            if (allCookies.length === 0) {
+                throw new AuthenticationError('Authentication appeared to succeed but no cookies were set');
+            }
+            const scoped = await selectCookies(this.context, this.profile.cookieScope);
+            const cookieHeader = serializeCookies(scoped);
+            if (!cookieHeader) {
+                throw new AuthenticationError(`${this.profile.serviceName} login completed but no cookies were captured for the configured scope`);
+            }
+            if (this.profile.validateSession && !(await this.profile.validateSession(cookieHeader, scoped))) {
+                throw new AuthenticationError(`${this.profile.serviceName} login produced cookies, but the service still rejected the session. ` +
+                    'Verify access to the service and complete SAP sign-in with HEADFUL=true, ' +
+                    'or configure SAP Passport auth with PFX_PATH and PFX_PASSPHRASE.');
+            }
+            const expiresAt = Date.now() + this.config.maxSessionAgeH * 60 * 60 * 1000;
+            this.authState = { token: cookieHeader, cookies: scoped, expiresAt, authMethod };
+            saveCachedToken(this.config.tokenCacheFile, { access_token: cookieHeader, cookies: scoped, expiresAt, authMethod }, this.log);
+            await saveSharedSsoStorageState(this.context, this.config.ssoStorageStateFile, this.log);
+            this.log.warn(`${this.profile.serviceName} authentication completed in ${Date.now() - startTime}ms (method: ${authMethod})`);
+        }
+        catch (error) {
+            this.authState = {};
+            const message = error instanceof Error ? error.message : String(error);
+            this.log.error(`${this.profile.serviceName} authentication failed: ${message}`);
+            throw error;
+        }
+        finally {
+            await this.cleanup();
+        }
+    }
+    async cleanup() {
+        if (this.browser) {
+            await this.browser.close().catch(error => this.log.warn('Failed to close browser', error));
+            this.browser = null;
+            this.context = null;
+            this.page = null;
+        }
+    }
+}
+//# sourceMappingURL=authenticator.js.map
