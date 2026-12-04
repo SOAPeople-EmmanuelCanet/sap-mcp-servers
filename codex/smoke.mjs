@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
@@ -12,21 +12,37 @@ const env = { ...process.env, PLUGIN_DATA: data, RTS_SAP_PASSPORT_ENV: join(data
 delete env.PFX_PATH;
 delete env.PFX_PASSPHRASE;
 try {
+  const profile = join(data, 'legacy-profile');
+  const vault = join(profile, '.AugmentedConsultant', 'MCPs', '.passport');
+  await mkdir(vault, { recursive: true });
+  const powershell = join(env.SystemRoot || 'C:/Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const encrypted = execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-Command',
+    "ConvertFrom-SecureString (ConvertTo-SecureString 'synthetic-passphrase' -AsPlainText -Force)"],
+    { encoding: 'utf8', env: { ...env, PSModulePath: join(dirname(powershell), 'Modules') } }).trim();
+  await writeFile(join(vault, 'credential.json'), JSON.stringify({ Path: 'synthetic.pfx', Passphrase: encrypted }));
   const { mcpServers } = JSON.parse(await readFile(join(root, 'mcp.json'), 'utf8'));
   assert.equal(Object.keys(mcpServers).length, 3);
   const starts = await Promise.allSettled(Object.entries(mcpServers).map(async ([name, server]) => {
     const expand = value => value.replaceAll('${PLUGIN_ROOT}', root);
+    const legacy = name === 'soa-sap-notes';
     const transport = new StdioClientTransport({
       command: resolve(root, server.command),
       args: server.args.map(expand),
       cwd: expand(server.cwd),
-      env: { ...env, ...server.env },
-      stderr: 'inherit',
+      env: { ...env, ...server.env, ...(legacy ? { USERPROFILE: profile, RTS_SAP_PASSPORT_ENV: '' } : {}) },
+      stderr: legacy ? 'pipe' : 'inherit',
+    });
+    let legacyConfigured = false;
+    let diagnostic = '';
+    transport.stderr?.on('data', chunk => {
+      diagnostic += chunk.toString();
+      legacyConfigured ||= diagnostic.includes('"hasCertificate":true');
     });
     const client = new Client({ name: 'codex-plugin-smoke', version: '1.0.0' });
     try {
       await client.connect(transport, { timeout: 10000 });
       const { tools } = await client.listTools(undefined, { timeout: 10000 });
+      if (legacy) assert.ok(legacyConfigured, 'SAP Notes did not load the synthetic legacy Passport.');
       assert.ok(tools.length, name + ' returned no tools');
       console.log(name + ': ' + tools.length + ' tools');
     } finally {

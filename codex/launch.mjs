@@ -1,11 +1,11 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createReadStream } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rename, rm, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
-import { parseEnv } from 'node:util';
+import { parseEnv, promisify } from 'node:util';
 
 const root = import.meta.dirname;
 const services = new Map([
@@ -62,18 +62,59 @@ async function passportFile() {
     (await exists(pointer) ? (await readFile(pointer, 'utf8')).replace(/^\uFEFF/, '').trim() : '');
   if (override) {
     if (!isAbsolute(override)) throw new Error('The custom Passport environment file must use an absolute path.');
-    return override;
+    return { path: override, format: 'env' };
   }
-  const current = join(profile, '.passport', '.env');
-  return await exists(current) ? current : join(profile, 'MCPs', '.passport', '.env');
+
+  const directories = [join(profile, '.passport'), join(profile, 'MCPs', '.passport')];
+  for (const [file, format] of [['.env', 'env'], ['credential.json', 'legacy']]) {
+    for (const directory of directories) {
+      const path = join(directory, file);
+      if (await exists(path)) return { path, format };
+    }
+  }
+}
+
+async function readLegacyPassport(path) {
+  const command = String.raw`
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$credential = Get-Content -LiteralPath $env:RTS_SAP_LEGACY_PASSPORT -Raw | ConvertFrom-Json
+$secret = ConvertTo-SecureString -String $credential.Passphrase
+$buffer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secret)
+try {
+  $passphrase = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($buffer)
+  @{ PFX_PATH = $credential.Path; PFX_PASSPHRASE = $passphrase } | ConvertTo-Json -Compress
+} finally {
+  [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($buffer)
+  $secret.Dispose()
+}
+`;
+  const powershell = join(process.env.SystemRoot || 'C:/Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  try {
+    const { stdout } = await promisify(execFile)(powershell, [
+      '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(command, 'utf16le').toString('base64'),
+    ], {
+      env: { ...process.env, PSModulePath: join(dirname(powershell), 'Modules'), RTS_SAP_LEGACY_PASSPORT: path },
+      windowsHide: true,
+      timeout: 10000,
+    });
+    return JSON.parse(stdout);
+  } catch {
+    // The Windows command output is private. Keep it out of MCP diagnostics.
+    console.error('SAP Passport could not be decrypted. Use the Windows account that originally saved it.');
+    return {};
+  }
 }
 
 async function configurePassport() {
-  const path = await passportFile();
-  if (await exists(path)) {
-    const { PFX_PATH, PFX_PASSPHRASE } = parseEnv(await readFile(path, 'utf8'));
-    if (PFX_PATH && PFX_PASSPHRASE) {
-      process.env.PFX_PATH = resolve(dirname(path), PFX_PATH);
+  const file = await passportFile();
+  if (file && await exists(file.path)) {
+    const credentials = file.format === 'legacy'
+      ? await readLegacyPassport(file.path)
+      : parseEnv(await readFile(file.path, 'utf8'));
+    const { PFX_PATH, PFX_PASSPHRASE } = credentials;
+    if (typeof PFX_PATH === 'string' && PFX_PATH && typeof PFX_PASSPHRASE === 'string' && PFX_PASSPHRASE) {
+      process.env.PFX_PATH = resolve(dirname(file.path), PFX_PATH);
       process.env.PFX_PASSPHRASE = PFX_PASSPHRASE;
     }
   }
@@ -81,6 +122,7 @@ async function configurePassport() {
     console.error('SAP Passport is not configured. See the plugin README for local setup.');
   }
 }
+
 
 async function main() {
   const service = process.argv[2];
